@@ -398,7 +398,7 @@ func TestShaderBytecode(t *testing.T) {
 	if sourceSum() != shaderSum {
 		t.Fatal("shader.hlsl changed since shaders.go was generated: run go generate ./internal/gpu/d3d11 on Windows")
 	}
-	for _, s := range []struct{ entry, target string }{{"vs", "vs_4_0"}, {"ps", "ps_4_0"}} {
+	for _, s := range []struct{ entry, target string }{{"vs", "vs_4_0"}, {"ps", "ps_4_0"}, {"maskps", "ps_4_0"}} {
 		code, err := compileShader(s.entry, s.target)
 		if err != nil {
 			t.Fatal(err)

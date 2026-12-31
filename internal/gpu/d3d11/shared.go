@@ -50,12 +50,33 @@ type sharedDevice struct {
 	// devices' lock.
 	refs, idle int
 
-	vs, ps, layout                             uintptr
+	vs, layout                                 uintptr
+	general, mask                              lazyPS
 	blend, holeBlend, overBlend, overHoleBlend uintptr
 	raster, samp                               uintptr
 	passVS, downPS, blurPS                     uintptr
 	classes                                    [1 << gpu.NumClasses]*classPipe
 	compileClasses                             bool
+}
+
+// lazyPS keeps the bytecode until the first batch needing it. Creating or
+// binding the full pixel shader can cost the driver more than a frame even
+// when all the window draws is text. As with classes, one device creates
+// each shader once, on the thread drawing with its immediate context.
+type lazyPS struct {
+	code   []byte
+	shader uintptr
+}
+
+func (p *lazyPS) get(device uintptr) uintptr {
+	if len(p.code) != 0 {
+		code := p.code
+		p.code = nil
+		if failed(call(device, devCreatePixelShader, uintptr(unsafe.Pointer(&code[0])), uintptr(len(code)), 0, uintptr(unsafe.Pointer(&p.shader)))) {
+			p.shader = 0
+		}
+	}
+	return p.shader
 }
 
 // devices holds the device new renderers share, nil before the first or
@@ -377,13 +398,14 @@ func (d *sharedDevice) init() error {
 		return err
 	}
 	d.compileClasses = sourceSum() != shaderSum || compileShaders
+	d.general.code, d.mask.code = code.ps, code.mask
 	vsCode := code.vs
 	for _, s := range []struct {
 		code []byte
 		out  *uintptr
 		vtbl int
 		name string
-	}{{code.vs, &d.vs, devCreateVertexShader, "vertex"}, {code.ps, &d.ps, devCreatePixelShader, "pixel"},
+	}{{code.vs, &d.vs, devCreateVertexShader, "vertex"},
 		{code.passVS, &d.passVS, devCreateVertexShader, "pass vertex"}, {code.down, &d.downPS, devCreatePixelShader, "down"},
 		{code.blur, &d.blurPS, devCreatePixelShader, "blur"}} {
 		if len(s.code) == 0 || failed(call(d.device, s.vtbl, uintptr(unsafe.Pointer(&s.code[0])), uintptr(len(s.code)), 0, uintptr(unsafe.Pointer(s.out)))) {
@@ -450,7 +472,7 @@ func (d *sharedDevice) free() {
 	}
 	d.classes = [len(d.classes)]*classPipe{}
 	for _, p := range []*uintptr{&d.samp, &d.raster, &d.overHoleBlend, &d.overBlend, &d.holeBlend, &d.blend, &d.layout,
-		&d.blurPS, &d.downPS, &d.passVS, &d.ps, &d.vs, &d.factory, &d.ctx1} {
+		&d.blurPS, &d.downPS, &d.passVS, &d.general.shader, &d.mask.shader, &d.vs, &d.factory, &d.ctx1} {
 		free(p)
 	}
 	if d.lease != nil {
@@ -474,7 +496,7 @@ func (r *Renderer) useDevice(d *sharedDevice) {
 	if r.device != 0 && uint32(call(r.device, devGetFeatureLevel)) >= 0xb000 { // 11_0
 		r.maxTexture = 16384
 	}
-	r.vs, r.ps, r.layout = d.vs, d.ps, d.layout
+	r.vs, r.layout = d.vs, d.layout
 	r.blend, r.holeBlend, r.overBlend, r.overHoleBlend = d.blend, d.holeBlend, d.overBlend, d.overHoleBlend
 	r.raster, r.samp = d.raster, d.samp
 	r.passVS, r.downPS, r.blurPS = d.passVS, d.downPS, d.blurPS

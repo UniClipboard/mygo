@@ -85,7 +85,7 @@ var compileShaders bool
 // shaders is the bytecode of the shader's functions: the instances' vertex
 // and pixel shaders, and the passes computing backdrops (see package gpu).
 type shaders struct {
-	vs, ps, passVS, down, blur []byte
+	vs, ps, mask, passVS, down, blur []byte
 }
 
 // shaderCode returns the bytecode of the shaders: that compiled ahead of
@@ -94,12 +94,12 @@ type shaders struct {
 // with the compiler Windows has.
 func shaderCode() (code shaders, err error) {
 	if sourceSum() == shaderSum && !compileShaders {
-		return shaders{vertexShader, pixelShader, passVertexShader, downShader, blurShader}, nil
+		return shaders{vertexShader, pixelShader, maskPixelShader, passVertexShader, downShader, blurShader}, nil
 	}
 	for _, f := range []struct {
 		code          *[]byte
 		entry, target string
-	}{{&code.vs, "vs", "vs_4_0"}, {&code.ps, "ps", "ps_4_0"}, {&code.passVS, "passvs", "vs_4_0"}, {&code.down, "downps", "ps_4_0"}, {&code.blur, "blurps", "ps_4_0"}} {
+	}{{&code.vs, "vs", "vs_4_0"}, {&code.ps, "ps", "ps_4_0"}, {&code.mask, "maskps", "ps_4_0"}, {&code.passVS, "passvs", "vs_4_0"}, {&code.down, "downps", "ps_4_0"}, {&code.blur, "blurps", "ps_4_0"}} {
 		if *f.code, err = compileShader(f.entry, f.target); err != nil {
 			return shaders{}, err
 		}
@@ -114,6 +114,9 @@ var procD3DCompile = syscall.NewLazyDLL(device.SystemDir() + `\d3dcompiler_47.dl
 // compileShader compiles the function entry of shader.hlsl for target, as
 // gen.go does.
 func compileShader(entry, target string) ([]byte, error) {
+	if entry == "maskps" {
+		return compile("#define MASK_BATCH\n"+shaderSource, "ps", target)
+	}
 	return compile(shaderSource, entry, target)
 }
 

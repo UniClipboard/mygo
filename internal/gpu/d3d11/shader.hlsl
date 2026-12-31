@@ -527,7 +527,17 @@ float dash(float2 p, float4 rect, float4 w) {
 	return coverage(k - 2 * floor(k * 0.5) < 0.5 ? -edge : edge);
 }
 
+// MASK_BATCH specializes the same pixel shader for the batches maskBatch
+// proves have only affine mask glyphs and untransformed solid fills and shadows.
 PSOut ps(VSOut i) {
+#ifdef MASK_BATCH
+	static const bool maskOnly = true;
+	i.transform2.xyz = 0;
+	float shapeTransform = 0;
+#else
+	static const bool maskOnly = false;
+	float shapeTransform = i.transform0.w;
+#endif
 	Frame fr = frameOf(i);
 	float2 dtex = fwidth(i.pt.zw);
 	float kind = i.params.x;
@@ -537,16 +547,20 @@ PSOut ps(VSOut i) {
 	bool glyphArea = i.transform0.w > 0.5 && !fr.persp && i.transform0.y == 0 && i.transform1.x == 0 &&
 					 any(scale != 1) && all(scale >= 1.0 / 1.1) && all(scale <= 1.0 / 0.995);
 	if (kind < 0.5) {
-		float outer = localCoverage(i.pt.xy, i.rect, i.radii, i.transform0.w, fr);
+		float outer = localCoverage(i.pt.xy, i.rect, i.radii, shapeTransform, fr);
 		// params.y: 1 dashes the border, 2 paints it with the gradient (the
 		// inside with plain color), 3 both.
 		bool borderPaint = i.params.y > 1.5;
+#ifdef MASK_BATCH
+		float4 pc = premul(i.color);
+#else
 		float4 pc = paint(i.pt.xy, i.params.z, i.rect, i.color, i.color2, i.grad);
+#endif
 		res = (borderPaint ? premul(i.color) : pc) * outer;
 		float4 bw = i.widths; // top, right, bottom, left
 		if (any(bw > 0)) {
 			float4 ir = float4(i.rect.xy + bw.wx, i.rect.zw - bw.yz - bw.wx);
-			float innerCov = (ir.z > 0 && ir.w > 0) ? localCoverage(i.pt.xy, ir, i.inner, i.transform0.w, fr) : 0;
+			float innerCov = (ir.z > 0 && ir.w > 0) ? localCoverage(i.pt.xy, ir, i.inner, shapeTransform, fr) : 0;
 			float bc = saturate(outer - innerCov);
 			float dashed = i.params.y - (borderPaint ? 2 : 0);
 			if (dashed > 0.5) {
@@ -562,19 +576,19 @@ PSOut ps(VSOut i) {
 		if (i.widths.z > 0 && i.widths.w > 0) {
 			float corner = max(max(i.inner.x, i.inner.y), max(i.inner.z, i.inner.w));
 			hole = sigma > 0 ? boxShadow(i.pt.xy, i.widths, sigma, corner)
-						  : localCoverage(i.pt.xy, i.widths, i.inner, i.transform0.w, fr);
+						  : localCoverage(i.pt.xy, i.widths, i.inner, shapeTransform, fr);
 		}
-		res = premul(i.color) * (localCoverage(i.pt.xy, i.rect, i.radii, i.transform0.w, fr) * (1 - hole));
+		res = premul(i.color) * (localCoverage(i.pt.xy, i.rect, i.radii, shapeTransform, fr) * (1 - hole));
 	} else if (kind < 1.5) {
 		float sigma = i.params.z;
 		float corner = max(max(i.radii.x, i.radii.y), max(i.radii.z, i.radii.w));
 		float s = sigma > 0 ? boxShadow(i.pt.xy, i.rect, sigma, corner)
-							: localCoverage(i.pt.xy, i.rect, i.radii, i.transform0.w, fr);
+							: localCoverage(i.pt.xy, i.rect, i.radii, shapeTransform, fr);
 		if (i.widths.z > 0 && i.widths.w > 0) {
-			s *= 1 - localCoverage(i.pt.xy, i.widths, i.inner, i.transform0.w, fr); // outside the box casting it
+			s *= 1 - localCoverage(i.pt.xy, i.widths, i.inner, shapeTransform, fr); // outside the box casting it
 		}
 		res = premul(i.color) * s;
-	} else if (kind < 2.5) {
+	} else if (maskOnly || kind < 2.5) {
 		float4 c = paint(i.pt.xy, i.params.z, i.rect, i.color, i.color2, i.grad);
 		float cov = glyphArea ? sampleGlyphArea(maskTex, i.pt.zw, i.widths, dtex).r
 							  : sampleLocal(maskTex, i.pt.zw, i.widths, i.transform0.w).r;

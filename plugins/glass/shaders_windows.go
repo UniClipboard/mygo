@@ -6,7 +6,7 @@ package glass
 
 // hlslSum is the SHA-256 of what hlslBytecode was compiled from: glass.hlsl
 // within the renderer's head and tail.
-const hlslSum = "19d9977f2036ab71c654eca49c99e9f25ded7d6c5d32a046ea2d8261bc568e5c"
+const hlslSum = "322d28394dfea154d6a1c62c06fc3a17b1cd20f0b37fe31d22595c9a7ef91abf"
 
 var hlslBytecode = []byte{
 	0x44, 0x58, 0x42, 0x43, 0x1d, 0xef, 0x60, 0xef, 0x0c, 0x74, 0x5e, 0xa5, 0x74, 0x54, 0x18, 0x26,
@@ -1951,7 +1951,7 @@ var hlslBytecode = []byte{
 
 // blurHLSLSum is the SHA-256 of what blurBytecode was compiled from: blur.hlsl
 // within the renderer's head and tail.
-const blurHLSLSum = "ed2c0fe0b8d8063035c6115d93501884f33a3a27c849ee6f5a8c86db7e076a26"
+const blurHLSLSum = "a9031ea3bb344b372292fc76b4d689bcce4260389987c2caf1dc7e02d6c89c6f"
 
 var blurBytecode = []byte{
 	0x44, 0x58, 0x42, 0x43, 0x06, 0x7a, 0x21, 0x2f, 0x76, 0xa6, 0x31, 0x2a, 0x91, 0xac, 0xcd, 0xc5,

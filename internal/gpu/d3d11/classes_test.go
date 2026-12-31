@@ -132,27 +132,37 @@ func TestClassPipelines(t *testing.T) {
 		t.Skip("no Direct3D 11:", err)
 	}
 	defer r.Release()
-	vs, ps, blend := r.pipeline(&gpu.Batch{Class: gpu.ClassPlain})
-	if vs == r.vs || ps == r.ps || blend != r.overBlend {
+	vs, ps, blend := r.pipeline(&r.b, &gpu.Batch{Class: gpu.ClassPlain})
+	if vs == r.vs || ps == r.dev.general.shader || blend != r.overBlend {
 		t.Fatal("a plain fill does not draw with its class's shaders, blended by its alpha")
 	}
-	if _, _, blend := r.pipeline(&gpu.Batch{Class: gpu.ClassPlain, Hole: true}); blend != r.overHoleBlend {
+	if _, _, blend := r.pipeline(&r.b, &gpu.Batch{Class: gpu.ClassPlain, Hole: true}); blend != r.overHoleBlend {
 		t.Fatal("a plain hole does not blend by its alpha")
 	}
-	if _, _, blend := r.pipeline(&gpu.Batch{Class: gpu.ClassSubpixel}); blend != r.blend {
+	if _, _, blend := r.pipeline(&r.b, &gpu.Batch{Class: gpu.ClassSubpixel}); blend != r.blend {
 		t.Fatal("a subpixel glyph does not blend with a second color")
 	}
-	if vs, ps, blend := r.pipeline(&gpu.Batch{}); vs != r.vs || ps != r.ps || blend != r.blend {
+	if r.dev.general.shader != 0 || r.dev.mask.shader != 0 {
+		t.Fatal("class pipelines created a general or mask shader")
+	}
+	if vs, ps, blend := r.pipeline(&r.b, &gpu.Batch{}); vs != r.vs || ps == 0 || ps != r.dev.general.shader || blend != r.blend {
 		t.Fatal("the general class does not draw with the general shader")
 	}
-	if _, ps, _ := r.pipeline(&gpu.Batch{Joined: 1<<gpu.ClassPlain | 1<<gpu.ClassShadow}); ps == r.ps {
+	if _, ps, _ := r.pipeline(&r.b, &gpu.Batch{Joined: 1<<gpu.ClassPlain | 1<<gpu.ClassShadow}); ps == r.dev.general.shader {
 		t.Fatal("joined batches draw with the general shader")
 	}
 	// A set no shaders are made for draws with those of the set holding all.
-	_, ps1, blend1 := r.pipeline(&gpu.Batch{Joined: 1<<gpu.ClassFill | 1<<gpu.ClassGlyph})
-	_, ps2, _ := r.pipeline(&gpu.Batch{Joined: 1<<gpu.ClassImage | 1<<gpu.ClassShadow})
-	if ps1 == r.ps || ps1 != ps2 || blend1 != r.blend {
+	_, ps1, blend1 := r.pipeline(&r.b, &gpu.Batch{Joined: 1<<gpu.ClassFill | 1<<gpu.ClassGlyph})
+	_, ps2, _ := r.pipeline(&r.b, &gpu.Batch{Joined: 1<<gpu.ClassImage | 1<<gpu.ClassShadow})
+	if ps1 == r.dev.general.shader || ps1 != ps2 || blend1 != r.blend {
 		t.Fatal("the set holding all classes does not draw what no other holds")
+	}
+	// A class shader that failed to compile must also fall back.
+	var failedClasses [1 << gpu.NumClasses]*classPipe
+	failedClasses[1<<gpu.ClassPlain] = &classPipe{}
+	r.classes = &failedClasses
+	if _, ps, blend := r.pipeline(&r.b, &gpu.Batch{Class: gpu.ClassPlain}); ps != r.dev.general.shader || blend != r.blend {
+		t.Fatal("failed class pipeline did not use the general shader and its blend state")
 	}
 }
 

@@ -399,7 +399,7 @@ type Renderer struct {
 	asideDone          string
 	readingPeriod      bool
 
-	vs, ps, layout      uintptr
+	vs, layout          uintptr
 	blend, raster, samp uintptr
 	// holeBlend takes the coverage of holes (scene.OpHole) away.
 	holeBlend uintptr
@@ -469,6 +469,7 @@ type Renderer struct {
 	ctx1      uintptr
 	diff      scene.Differ
 	pipelines gpu.Pipelines
+	pipes     []batchPipe
 	held      bool
 	// shownOnce tells that a frame was presented, the first of which
 	// waited until the GPU had drawn it (awaitFirst), and shownAt when the
@@ -895,6 +896,7 @@ func (r *Renderer) Release() {
 	r.gaveUp = false
 	r.lat.release()
 	r.cost.release()
+	r.pipes = nil
 	r.b.Release()
 	if settling[r.hwnd] {
 		delete(settling, r.hwnd)
@@ -1242,8 +1244,7 @@ func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
 // shader and blending (gpu.Pipelines).
 func (r *Renderer) batchKey(i int) uint64 {
 	bt := &r.b.Batches[i]
-	_, ps, _ := r.pipeline(bt)
-	key := uint64(ps) << 1
+	key := uint64(r.pipes[i].ps) << 1
 	if bt.Hole {
 		key |= 1
 	}
@@ -1355,6 +1356,18 @@ func (r *Renderer) buildScene(s *scene.Scene, b *gpu.Builder) (*scene.Scene, err
 	if err := r.fitBackdrop(b); err != nil {
 		return nil, err
 	}
+	// Resolve each batch once. Damage and drawing must agree even when a
+	// specialized shader failed to create. A canvas finishes drawing before
+	// the next build reuses this slice.
+	r.pipes = r.pipes[:0]
+	for i := range b.Batches {
+		bt := &b.Batches[i]
+		vs, ps, blend := r.pipeline(b, bt)
+		if ps == 0 && bt.Effect == nil {
+			return nil, errors.New("d3d11: cannot create the general pixel shader")
+		}
+		r.pipes = append(r.pipes, batchPipe{vs, ps, blend})
+	}
 	return s, nil
 }
 
@@ -1429,7 +1442,7 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, rtv uintptr, part *
 	ctxCall(ctx, ctxRSSetState, r.raster)
 	ctxCall(ctx, ctxIASetPrimitiveTopology, topologyTriangleStrip)
 	r.bindState(s, 0)
-	bound, vs, ps, blend, shaders := uintptr(0), r.vs, r.ps, r.blend, false
+	bound, vs, ps, blend, shaders := uintptr(0), r.vs, uintptr(0), r.blend, false
 	mask, scissor := ^uintptr(0), gpu.Scissor{} // what no batch has, to bind the first's
 	for i := range b.Batches {
 		bt := &b.Batches[i]
@@ -1441,7 +1454,8 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, rtv uintptr, part *
 		if bt.Count == 0 || !meets(within, areas) {
 			continue
 		}
-		wantVS, want, wantBlend := r.pipeline(bt)
+		p := r.pipes[i]
+		wantVS, want, wantBlend := p.vs, p.ps, p.blend
 		if want == 0 {
 			continue
 		}
@@ -1449,7 +1463,7 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, rtv uintptr, part *
 			// The effect shows what is drawn so far.
 			r.readBackdrop(b.Backdrops[bt.Backdrop-1])
 			r.bindState(s, r.backdrop[0].srv)
-			bound, vs, ps, blend, mask, scissor = 0, r.vs, r.ps, r.blend, ^uintptr(0), gpu.Scissor{}
+			bound, vs, ps, blend, mask, scissor = 0, r.vs, uintptr(0), r.blend, ^uintptr(0), gpu.Scissor{}
 		}
 		if wantVS != vs {
 			vs = wantVS
@@ -1515,11 +1529,44 @@ type classPipe struct {
 	dual bool
 }
 
-// pipeline returns the shaders and the blending batch bt draws with: its
-// classes', the general shader's, or its effect's, whose pixel shader is 0 when
-// it does not compile.
-func (r *Renderer) pipeline(bt *gpu.Batch) (vs, ps, blend uintptr) {
-	vs, ps, blend = r.vs, r.ps, r.blend
+type batchPipe struct {
+	vs, ps, blend uintptr
+}
+
+// maskBatch checks the assumptions of MASK_BATCH in shader.hlsl. Joining
+// small batches loses the classes when any one was general, so check all
+// their instances. Leave NoClasses as the reference path for tests.
+func maskBatch(b *gpu.Builder, bt *gpu.Batch) bool {
+	if b.NoClasses || bt.Count == 0 || bt.Hole || bt.Effect != nil || bt.Shader != nil || bt.Backdrop != 0 {
+		return false
+	}
+	ins := b.Instances[bt.Start : bt.Start+bt.Count]
+	for i := range ins {
+		in := &ins[i]
+		if in.Transform2[0] != 0 || in.Transform2[1] != 0 || in.Transform2[2] != 0 {
+			return false
+		}
+		switch in.Params[0] {
+		case 0: // solid fill, including borders
+			if in.Params[2] != 0 || in.Transform0[3] != 0 {
+				return false
+			}
+		case 1: // shadow
+			if in.Transform0[3] != 0 {
+				return false
+			}
+		case 2: // mask glyph, including gradients and affine transforms
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// pipeline returns the shaders and blending of bt. A failed specialization
+// falls back to the full shader. Only a failed effect may be skipped.
+func (r *Renderer) pipeline(b *gpu.Builder, bt *gpu.Batch) (vs, ps, blend uintptr) {
+	vs, blend = r.vs, r.blend
 	if bt.Hole {
 		blend = r.holeBlend
 	}
@@ -1528,14 +1575,19 @@ func (r *Renderer) pipeline(bt *gpu.Batch) (vs, ps, blend uintptr) {
 	}
 	cl := bt.Classes()
 	if cl&(1<<gpu.ClassGeneral) != 0 || cl >= 1<<gpu.NumClasses {
-		return vs, ps, blend
+		if cl == 1<<gpu.ClassGeneral && maskBatch(b, bt) {
+			if ps = r.dev.mask.get(r.device); ps != 0 {
+				return vs, ps, blend
+			}
+		}
+		return vs, r.dev.general.get(r.device), blend
 	}
 	p := r.classes[cl]
 	if p == nil {
 		p = r.classPipeFor(cl)
 	}
 	if p.ps == 0 {
-		return vs, ps, blend
+		return vs, r.dev.general.get(r.device), blend
 	}
 	if !p.dual {
 		blend = r.overBlend
@@ -1661,7 +1713,6 @@ func (r *Renderer) bindState(s *scene.Scene, backdrop uintptr) {
 	ctxCall(ctx, ctxIASetVertexBuffers, 0, 1, uintptr(unsafe.Pointer(&r.instBuf)), uintptr(unsafe.Pointer(&stride)), uintptr(unsafe.Pointer(&offset)))
 	ctxCall(ctx, ctxVSSetShader, r.vs, 0, 0)
 	ctxCall(ctx, ctxVSSetConstantBuffers, 0, 1, uintptr(unsafe.Pointer(&r.cbuf)))
-	ctxCall(ctx, ctxPSSetShader, r.ps, 0, 0)
 	ctxCall(ctx, ctxPSSetSamplers, 0, 1, uintptr(unsafe.Pointer(&r.samp)))
 	views := [4]uintptr{r.mask.srv, r.color.srv, 0, backdrop}
 	ctxCall(ctx, ctxPSSetShaderResources, 0, 4, uintptr(unsafe.Pointer(&views[0])))
@@ -2298,6 +2349,7 @@ func (r *Renderer) TrimIdle() {
 	}
 	free(&r.instBuf)
 	r.instCap = 0
+	r.pipes = nil
 	r.b.Release()
 	r.b.Classes = true // Release empties the builder
 	r.diff.Release()

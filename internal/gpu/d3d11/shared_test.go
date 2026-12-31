@@ -57,7 +57,7 @@ func TestRenderersShareTheDevice(t *testing.T) {
 	if d.refs != 2 {
 		t.Errorf("the device counts %d renderers, want 2", d.refs)
 	}
-	if r1.vs != r2.vs || r1.ps != r2.ps || r1.layout != r2.layout || r1.blend != r2.blend || r1.samp != r2.samp || r1.classes != r2.classes {
+	if r1.vs != r2.vs || r1.layout != r2.layout || r1.blend != r2.blend || r1.samp != r2.samp || r1.classes != r2.classes {
 		t.Error("the renderers do not share the shaders and states of their device")
 	}
 	if r1.cbuf == r2.cbuf || r1.passCB == r2.passCB {

@@ -5733,8 +5733,15 @@ closed window is retained.
     the general shader's 3,627. A set of classes draws with the first of
     `classShaders` holding them, made as first drawn: each class, the sets that
     small batches join most, and all of them, which still costs less than the
-    general shader, which only transformed instances and effects need. The
-    renderers of a process share one Direct3D 11 device and its immediate
+    general shader. A batch in the general class can still use a smaller
+    pixel shader when it holds only affine mask glyphs (including gradients),
+    untransformed solid fills and untransformed shadows. `maskBatch` checks
+    their instances once per build. `MASK_BATCH` compiles those paths of
+    `shader.hlsl` with the same vertex shader and blending. The device makes
+    each of these two pixel shaders on first use, since even binding the full
+    shader can cost the driver much of the first frame. Damage tracking and
+    drawing use the same choice, including any fallback.
+    The renderers of a process share one Direct3D 11 device and its immediate
     context (`shared.go`), with the shaders, input layout and states, which
     never change: a device costs the driver tens of megabytes, which a
     window each would multiply (#1517). Each keeps its swap chain and what
