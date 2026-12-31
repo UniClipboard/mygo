@@ -6030,7 +6030,13 @@ closed window is retained.
     (`shaders_gen.go`, guarded by `gpu.SourceSum` as Metal's and Direct3D's
     are), so apps carry no shader compiler; the modules are not optimized,
     since drivers optimize SPIR-V as they make pipelines, and the batches'
-    classes are specialization constants of one module. Vulkan is called
+    classes are specialization constants of one module. For ordinary BGRA8
+    blending, the general batches of a target share one pipeline. Gradients
+    without transforms can use the prepared pipeline. Affine draws without
+    continuous corners can omit their code, and draws of mask glyphs,
+    fills and shadows alone can omit images and subpixel glyphs too.
+    A wider pipeline already made can stand in, and a failed specialization
+    falls back to the full pipeline. Vulkan is called
     through purego (`vk.go`). Renderers share one device
     (`shared.go`), with the shader modules, layouts, sampler and pipeline
     cache, as Direct3D's do; each keeps a ring of frames in flight, each

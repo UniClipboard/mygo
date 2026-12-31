@@ -812,10 +812,21 @@ func (r *Renderer) build(s *scene.Scene, d *drawState) (*scene.Scene, error) {
 	}
 	var err error
 	d.pipes = d.pipes[:0]
-	for _, b := range d.b.Batches {
+	var shared uintptr
+	narrow := r.cur.format == formatB8G8R8A8Unorm && d.b.Classes && !d.b.NoClasses
+	for i, b := range d.b.Batches {
 		var pipe uintptr
 		if b.Count > 0 && !frameScissor(b.Scissor, s).Empty() {
-			if pipe, err = r.batchPipe(b, d.b.Instances); err != nil {
+			if narrow && canNarrow(&b) {
+				if shared == 0 {
+					classes := generalClasses(d.b.Batches[i:], d.b.Instances)
+					shared, err = r.d.batchGeneralPipe(classes)
+				}
+				pipe = shared
+			} else {
+				pipe, err = r.batchPipe(b, d.b.Instances)
+			}
+			if err != nil {
 				return nil, err
 			}
 		}
