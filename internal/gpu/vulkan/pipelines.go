@@ -13,12 +13,11 @@ import (
 
 // The pipelines of the classes of batches (gpu.Class) are the fragment
 // shader specialized for them (its specialization constants), which the
-// driver compiles as it makes the pipeline: up to tens of milliseconds. A
-// frame never waits for one: pipeFor returns the general pipeline, which
-// draws the same pixels, until the device's worker goroutine made the
-// specialized one, which every renderer of the device then draws with. The
-// pipeline cache, kept in a file between runs (device.saveCache), makes
-// them at once the next time.
+// driver compiles as it makes the pipeline. A frame waits only for a
+// missing general pipeline. Until a specialized one is ready, pipeFor
+// returns the general pipeline, which draws the same pixels. Renderers
+// share the device's worker and the pipelines it makes. The pipeline
+// cache persists between runs (device.saveCache).
 
 // blendMode is how a pipeline blends the shader's colors with the target.
 type blendMode uint8
@@ -55,6 +54,15 @@ const general = 1 << gpu.ClassGeneral
 // and compiles several times faster than the full general pipeline while
 // drawing the same pixels for untransformed batches.
 const plainGeneral = (1<<gpu.NumClasses - 1) &^ general
+
+// transformed is private to fallback keys. Unlike ClassGeneral it keeps
+// kTransformed without forcing kContinuous and every instance kind on.
+const transformed = 1 << gpu.NumClasses
+
+const (
+	maskGeneral = transformed | 1<<gpu.ClassPlain | 1<<gpu.ClassFill | 1<<gpu.ClassShadow | 1<<gpu.ClassGlyph
+	flatGeneral = transformed | plainGeneral
+)
 
 // syncPipelines makes pipeFor make a missing pipeline at once, for tests
 // that compare the specialized pipelines with the general ones.
@@ -138,7 +146,100 @@ func specFor(k pipeKey) [8]uint32 {
 			}
 		}
 	}
+	if k.classes&transformed != 0 {
+		spec[0] = 1
+	}
 	return spec
+}
+
+// canNarrow reports which general batches can share a smaller fallback.
+// Keep special blending, effects and wide targets on their own paths.
+func canNarrow(b *gpu.Batch) bool {
+	return b.Classes() == general && !b.Opaque && !b.Hole && b.Effect == nil && b.Shader == nil && b.Backdrop == 0
+}
+
+// generalClasses picks one fallback for the target's general batches.
+// Resolving them separately could make the first frame compile several
+// expensive pipelines. ClassGeneral loses both the joined classes and
+// continuous corners (classOf returns early for transforms), so check the
+// instances themselves, including the clip cut by the fragment shader.
+func generalClasses(batches []gpu.Batch, inst []gpu.Instance) uint32 {
+	neg := func(v [4]float32) bool { return v[0] < 0 || v[1] < 0 || v[2] < 0 || v[3] < 0 }
+	var affine, needsAllKinds bool
+	for j := range batches {
+		b := &batches[j]
+		if !canNarrow(b) {
+			continue
+		}
+		ins := inst[b.Start : b.Start+b.Count]
+		for i := range ins {
+			in := &ins[i]
+			if in.Transform2[0] != 0 || in.Transform2[1] != 0 || in.Transform2[2] != 0 ||
+				in.Transform1[3] == 0 && neg(in.ClipRadii) {
+				return general
+			}
+			affine = affine || in.Transform0[3] != 0
+			switch in.Params[0] {
+			case 0, 1: // fill or shadow, including its inner edge
+				if neg(in.Radii) || neg(in.Inner) {
+					return general
+				}
+			case 2: // mask glyph: Radii and Inner hold text parameters
+			case 4: // image or video
+				if neg(in.Radii) {
+					return general
+				}
+				needsAllKinds = true
+			case 3, 5: // color or subpixel glyph
+				needsAllKinds = true
+			default:
+				return general
+			}
+		}
+	}
+	if !affine {
+		return plainGeneral // already built by Prepare, also handles gradients
+	}
+	if needsAllKinds {
+		return flatGeneral
+	}
+	return maskGeneral
+}
+
+// batchGeneralPipe returns the pipeline shared by the general batches
+// of a BGRA8 draw. Remember failed specializations without storing a
+// second reference to the full pipeline, which the device destroys once.
+func (d *device) batchGeneralPipe(classes uint32) (uintptr, error) {
+	const format = formatB8G8R8A8Unorm
+	full := fallbackKey(format, general, true, blendOver)
+	if classes != general {
+		k := pipeKey{format: format, classes: classes, mode: blendOver}
+		d.mu.Lock()
+		p, known := d.pipelines[k]
+		// Removing an image or continuous corner during an animation
+		// must not stall the next frame compiling a smaller pipeline.
+		if p == 0 && classes == maskGeneral {
+			p = d.pipelines[pipeKey{format: format, classes: flatGeneral}]
+		}
+		if p == 0 {
+			p = d.pipelines[full]
+		}
+		d.mu.Unlock()
+		if p != 0 {
+			return p, nil
+		}
+		if !known {
+			if p, err := d.generalPipe(k); err == nil {
+				return p, nil
+			}
+			d.mu.Lock()
+			if _, ok := d.pipelines[k]; !ok {
+				d.pipelines[k] = 0
+			}
+			d.mu.Unlock()
+		}
+	}
+	return d.generalPipe(full)
 }
 
 // fallbackKey returns the general pipeline key that can draw batches of
@@ -155,8 +256,7 @@ func fallbackKey(format, cl uint32, cont bool, mode blendMode) pipeKey {
 	return pipeKey{format: format, classes: plainGeneral, cont: cont, mode: mode}
 }
 
-// generalPipe returns the general pipeline k (from fallbackKey), making
-// it the first time.
+// generalPipe returns the general pipeline k, making it the first time.
 func (d *device) generalPipe(k pipeKey) (uintptr, error) {
 	if k.mode == blendNone && coresBlend(k.format) {
 		k.mode = blendOver
@@ -189,8 +289,8 @@ func (d *device) generalPipe(k pipeKey) (uintptr, error) {
 
 // pipeFor returns the pipeline drawing batches of the classes cl in
 // targets of format, blended as mode, and whether it is a general one
-// standing in for a specialized one being made. It never waits for a
-// compile, but with syncPipelines.
+// standing in for a specialized one being made. Only syncPipelines
+// waits for the specialized pipeline.
 func (d *device) pipeFor(format, cl uint32, cont bool, mode blendMode) (pipe uintptr, fallback bool, err error) {
 	if mode == blendNone && coresBlend(format) {
 		mode = blendOver
